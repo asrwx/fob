@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <print>
 #include <random>
 #include <span>
 #include <string>
@@ -249,12 +250,31 @@ auto obfuscate_file_data(FobParams&& fob, std::vector<char>&& data) -> void
     }
 }
 
+auto help() -> void
+{
+    std::println("fob: file obfuscator program");
+    std::println("Syntax:\n\tfob [OPTIONS] [INPUT FILE] -o [OUTPUT FILE]");
+    std::println("Example:\n\tfob --rot13 file.txt -o file-rot13.txt");
+    std::println("By default, fob writes to stdout, and uses XOR operation to obfuscate the bytes with a secret mask.");
+    std::println("OPTIONS:");
+    std::println("\t-o [file]:\n\t\toutput to file [file]");
+    std::println("\t--rot13:\n\t\tuse the rot13 algorithm to obfuscate data");
+    std::println("\t--irreversible:\n\t\tobfuscate the data in an irreversible manner (WARNING: as the name suggests, the data is not recoverable)");
+    std::println("\t-h, --help:\n\t\tprint this help message and exit");
+}
+
 auto main(int argc, char** argv) -> int
 {
     if (argc < 2)
     {
-        std::cerr << "usage: ./fob [input file] -o [output file].\n";
+        std::cerr << "usage: ./fob [input file].\n";
         return 1;
+    }
+
+    if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0)
+    {
+        help();
+        return 0;
     }
 
     FobParams fob;
