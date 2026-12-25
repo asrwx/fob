@@ -3,7 +3,6 @@
 #include <expected>
 #include <filesystem>
 #include <fstream>
-#include <functional>
 #include <iostream>
 #include <print>
 #include <random>
