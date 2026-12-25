@@ -1,3 +1,4 @@
+#include <cstddef>
 #include <cstring>
 #include <expected>
 #include <filesystem>
@@ -9,58 +10,69 @@
 #include <string>
 #include <vector>
 
-enum class FobEnum
+enum class FobOpt
+{
+    eIrreversible,
+    eRot13,
+    eXor,
+};
+
+enum class FobError
 {
     eDoesNotExist,
     eEmptyFile,
     eFailedToOpen,
     eFailedToRead,
+    eFailedToWrite,
+    eInternalStateFailure,
     eInvalidFile,
-    eIrreversible,
     eIsDirectory,
     eNoInputFile,
     eNoOutputFile,
-    eRot13,
     eUnknownOption,
-    eXor,
 };
 
 struct FobParams
 {
     std::string input_filename;
     std::string output_filename;
-    FobEnum algorithm {FobEnum::eXor};
+    FobOpt algorithm {FobOpt::eXor};
     bool write_to_stdout {true};
+    bool eof_reached {false};
 };
 
-auto get_error_message(const FobEnum& err) -> std::string
+auto get_error_message(const FobError& err) -> std::string
 {
     switch (err)
     {
-        case FobEnum::eDoesNotExist:
+        case FobError::eDoesNotExist:
             return std::string{"File does not exist."};
-        case FobEnum::eInvalidFile:
+        case FobError::eInvalidFile:
             return std::string{"File is not a regular file, or the name is not valid."};
-        case FobEnum::eFailedToRead:
+        case FobError::eFailedToRead:
             return std::string{"Failed to read from file."};
-        case FobEnum::eEmptyFile:
+        case FobError::eFailedToWrite:
+            return std::string{"Failed to write to file."};
+        case FobError::eEmptyFile:
             return std::string{"Cannot obfuscate an empty file."};
-        case FobEnum::eFailedToOpen:
+        case FobError::eFailedToOpen:
             return std::string{"Failed to open file."};
-        case FobEnum::eIsDirectory:
+        case FobError::eInternalStateFailure:
+            return std::string{"Internal state failure."};
+        case FobError::eIsDirectory:
             return std::string{"Input file is a directory."};
-        case FobEnum::eNoOutputFile:
+        case FobError::eNoOutputFile:
             return std::string{"Output filename not specified after -o option."};
-        case FobEnum::eNoInputFile:
+        case FobError::eNoInputFile:
             return std::string{"Input filename not specified."};
-        case FobEnum::eUnknownOption:
+        case FobError::eUnknownOption:
             return std::string{"Unknown option passed in the cli."};
         default:
             return std::string{"Unexpected error occurred."};
     }
 }
 
-auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobEnum>
+auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobError>
 {
     FobParams fp {};
     for (size_t i {1}; i < arguments.size(); i++)
@@ -70,30 +82,30 @@ auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobEnum>
         {
             if (argument == "--irreversible")
             {
-                fp.algorithm = FobEnum::eIrreversible;
+                fp.algorithm = FobOpt::eIrreversible;
             }
             else if (argument == "--rot13")
             {
-                fp.algorithm = FobEnum::eRot13;
+                fp.algorithm = FobOpt::eRot13;
             }
             else if (argument == "-o")
             {
                 if (i + 1 == arguments.size())
                 {
-                    return std::unexpected{FobEnum::eNoOutputFile};
+                    return std::unexpected{FobError::eNoOutputFile};
                 }
                 fp.output_filename = arguments[++i];
                 if (fp.output_filename.starts_with("-"))
                 {
                     std::cerr << "output filename cannot start with \"-\"\n";
-                    return std::unexpected{FobEnum::eInvalidFile};
+                    return std::unexpected{FobError::eInvalidFile};
                 }
                 fp.write_to_stdout = false;
             }
             else
             {
                 std::cerr << "invalid option " << argument << " passed\n";
-                return std::unexpected{FobEnum::eUnknownOption};
+                return std::unexpected{FobError::eUnknownOption};
             }
         }
         else
@@ -104,58 +116,71 @@ auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobEnum>
 
     if (fp.input_filename.empty())
     {
-        return std::unexpected{FobEnum::eNoInputFile};
+        return std::unexpected{FobError::eNoInputFile};
     }
 
     return fp;
 }
 
-auto inspect_file(std::string_view file) -> std::optional<FobEnum>
+auto inspect_file(std::string_view file) -> std::expected<std::ifstream, FobError>
 {
     namespace fs = std::filesystem;
 
     if (!fs::exists(file))
     {
-        return FobEnum::eDoesNotExist;
+        return std::unexpected{FobError::eDoesNotExist};
     }
 
     if (fs::is_directory(file))
     {
-        return FobEnum::eIsDirectory;
+        return std::unexpected{FobError::eIsDirectory};
     }
 
     if (!fs::is_regular_file(file))
     {
-        return FobEnum::eInvalidFile;
+        return std::unexpected{FobError::eInvalidFile};
     }
 
     if (fs::is_empty(file))
     {
-        return FobEnum::eEmptyFile;
+        return std::unexpected{FobError::eEmptyFile};
     }
 
-    return std::nullopt;
-}
-
-auto load_file_data(std::string_view filename) -> std::expected<std::vector<char>, FobEnum>
-{
-    std::optional<FobEnum> inspect_file_err {inspect_file(filename)};
-    if (inspect_file_err.has_value())
-    {
-        return std::unexpected{inspect_file_err.value()};
-    }
-
-    std::ifstream f {filename.data(), std::ios::ate};
+    std::ifstream f {std::string{file}, std::ios::binary};
 
     if (!f.is_open())
     {
-        return std::unexpected{FobEnum::eFailedToOpen};
+        return std::unexpected{FobError::eFailedToOpen};
     }
 
-    std::vector<char> file_data (f.tellg());
-    f.seekg(0, std::ios::beg);
+    return f;
+}
+
+auto init_obfuscation(std::string_view filename) -> std::expected<std::vector<char>, FobError>
+{
+    auto inspect_file_result {inspect_file(filename)};
+    if (!inspect_file_result.has_value())
+    {
+        return std::unexpected{inspect_file_result.error()};
+    }
+
+    std::ifstream& f {inspect_file_result.value()};
+    constexpr size_t read_size {5000};
+    std::vector<char> file_data (read_size);
+
     f.read(file_data.data(), static_cast<std::streamsize>(file_data.size()));
+    if (f.gcount() != file_data.size())
+    {
+        std::cerr << "partial file read\n";
+        return std::unexpected{FobError::eInternalStateFailure};
+    }
+
     f.close();
+    if (f.fail())
+    {
+        std::cerr << "close() failed\n";
+        return std::unexpected{FobError::eInternalStateFailure};
+    }
 
     std::cerr << std::format("file size: {}\n", file_data.size());
 
@@ -165,8 +190,8 @@ auto load_file_data(std::string_view filename) -> std::expected<std::vector<char
 auto obfs_xor(const std::vector<char>& data) -> std::string
 {
     std::string obfs_data;
-    int mask {19700101};
-    for (auto& c : data)
+    constexpr int mask {19700101};
+    for (const unsigned char& c : data)
     {
         obfs_data += (c ^ mask % 128);
     }
@@ -176,7 +201,7 @@ auto obfs_xor(const std::vector<char>& data) -> std::string
 auto obfs_rot13(const std::vector<char>& data) -> std::string
 {
     std::string obfs_data;
-    char rotated;
+    unsigned char rotated;
     for (auto& c : data)
     {
         rotated = c;
@@ -198,12 +223,8 @@ auto obfs_rot13(const std::vector<char>& data) -> std::string
     return obfs_data;
 }
 
-auto get_random_ascii_decid(char c) -> char
+auto get_random_ascii_decid(std::seed_seq& seed, char c) -> char
 {
-    std::random_device rd {};
-    std::seed_seq seed {
-        rd(), rd(), rd(), rd(), rd(), rd(), rd(), rd()
-    };
     static std::mt19937 engine {seed};
     std::uniform_int_distribution generator {0, static_cast<int>(c)};
     int res {generator(engine)};
@@ -213,10 +234,15 @@ auto get_random_ascii_decid(char c) -> char
 
 auto obfs_irreversible(const std::vector<char>& data) -> std::string
 {
+    std::random_device rd {};
+    std::seed_seq seed {
+        rd(), rd(), rd(), rd(), rd(), rd(), rd(), rd()
+    };
+
     std::string obfs_data;
     for (auto& c : data)
     {
-        obfs_data += get_random_ascii_decid(c);
+        obfs_data += get_random_ascii_decid(seed, c);
     }
     return obfs_data;
 }
@@ -226,11 +252,11 @@ auto obfuscate_file_data(FobParams&& fob, std::vector<char>&& data) -> void
     std::string obfuscated_data;
     switch (fob.algorithm)
     {
-        case FobEnum::eIrreversible:
+        case FobOpt::eIrreversible:
             std::cerr << "Algorithm: eIrreversible\n";
             obfuscated_data = obfs_irreversible(data);
             break;
-        case FobEnum::eRot13:
+        case FobOpt::eRot13:
             std::cerr << "Algorithm: eRot13\n";
             obfuscated_data = obfs_rot13(data);
             break;
@@ -286,13 +312,13 @@ auto main(int argc, char** argv) -> int
     }
     fob = parse_result.value();
 
-    auto load_file_data_result {load_file_data(fob.input_filename)};
-    if (!load_file_data_result.has_value())
+    auto init_obfuscation_result {init_obfuscation(fob.input_filename)};
+    if (!init_obfuscation_result.has_value())
     {
-        std::cerr << "fob: " << get_error_message(load_file_data_result.error()) << '\n';
+        std::cerr << "fob: " << get_error_message(init_obfuscation_result.error()) << '\n';
         return 1;
     }
 
-    obfuscate_file_data(std::move(fob), std::move(load_file_data_result.value()));
+    obfuscate_file_data(std::move(fob), std::move(init_obfuscation_result.value()));
     return 0;
 }
