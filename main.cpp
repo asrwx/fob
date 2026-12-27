@@ -318,7 +318,8 @@ auto help() -> void
     std::println("OPTIONS:");
     std::println("\t-o [file]:\n\t\toutput to file [file]");
     std::println("\t--rot13:\n\t\tuse the rot13 algorithm to obfuscate data");
-    std::println("\t--irreversible:\n\t\tobfuscate the data in an irreversible manner (WARNING: as the name suggests, the data is not recoverable)");
+    std::println("\t--irreversible:\n\t\tobfuscate the data in an irreversible manner "
+                "(WARNING: as the name suggests, the data is not recoverable)");
     std::println("\t-h, --help:\n\t\tprint this help message and exit");
 }
 
