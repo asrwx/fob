@@ -311,16 +311,19 @@ auto init_obfuscation(FobParams&& fob) -> std::expected<void, FobError>
 
 auto help() -> void
 {
-    std::println("fob: file obfuscator program");
-    std::println("Syntax:\n\tfob [OPTIONS] [INPUT FILE] -o [OUTPUT FILE]");
-    std::println("Example:\n\tfob --rot13 file.txt -o file-rot13.txt");
-    std::println("By default, fob writes to stdout, and uses XOR operation to obfuscate the bytes with a secret mask.");
-    std::println("OPTIONS:");
-    std::println("\t-o [file]:\n\t\toutput to file [file]");
-    std::println("\t--rot13:\n\t\tuse the rot13 algorithm to obfuscate data");
-    std::println("\t--irreversible:\n\t\tobfuscate the data in an irreversible manner "
-                "(WARNING: as the name suggests, the data is not recoverable)");
-    std::println("\t-h, --help:\n\t\tprint this help message and exit");
+    constexpr const char* help_msg {
+        "fob: file obfuscator program\n"
+            "Syntax:\n\tfob [OPTIONS] [INPUT FILE] -o [OUTPUT FILE]\n"
+            "Example:\n\tfob --rot13 file.txt -o file-rot13.txt\n"
+            "By default, fob writes to stdout, and uses XOR operation to obfuscate the bytes with a secret mask.\n"
+            "OPTIONS:\n"
+            "\t-o [file]:\n\t\toutput to file [file]\n"
+            "\t--rot13:\n\t\tuse the rot13 algorithm to obfuscate data\n"
+            "\t--irreversible:\n\t\tobfuscate the data in an irreversible manner "
+            "(WARNING: as the name suggests, the data is not recoverable)\n"
+            "\t-h, --help:\n\t\tprint this help message and exit"
+    };
+    std::println("{}", help_msg);
 }
 
 auto main(int argc, char** argv) -> int
