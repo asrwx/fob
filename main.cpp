@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <expected>
@@ -8,7 +9,6 @@
 #include <random>
 #include <span>
 #include <string>
-#include <vector>
 
 enum class FobOpt
 {
@@ -40,7 +40,42 @@ struct FobParams
     std::string output_filename;
     FobOpt algorithm {FobOpt::eXor};
     bool write_to_stdout {true};
+    bool read_from_stdin {false};
     bool eof_reached {false};
+};
+
+class InputSource
+{
+    private:
+        std::ifstream m_OwnedFile {};
+        std::istream* m_Stream {&std::cin};
+
+    public:
+        InputSource() = default;
+
+        explicit InputSource(std::ifstream&& file)
+            : m_OwnedFile{std::move(file)}, m_Stream{&m_OwnedFile}
+        {}
+
+        InputSource(InputSource&& other)
+            : m_OwnedFile{std::move(other.m_OwnedFile)},
+            m_Stream{other.m_Stream == &std::cin ? &std::cin : &m_OwnedFile}
+        {}
+
+        auto operator=(InputSource&& other) -> InputSource&
+        {
+            if (this != &other)
+            {
+                this->m_OwnedFile = std::move(other.m_OwnedFile);
+                this->m_Stream = (other.m_Stream == &std::cin) ? &std::cin : &m_OwnedFile;
+            }
+            return *this;
+        }
+
+        auto get() -> std::istream&
+        {
+            return *m_Stream;
+        }
 };
 
 auto get_error_message(const FobError& err) -> std::string
@@ -108,6 +143,10 @@ auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobError>
                 }
                 fp.write_to_stdout = false;
             }
+            else if (argument == "-r")
+            {
+                fp.read_from_stdin = true;
+            }
             else
             {
                 std::cerr << "invalid option " << argument << " passed\n";
@@ -116,14 +155,14 @@ auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobError>
         }
         else
         {
-            if (fp.input_filename.empty())
+            if (fp.input_filename.empty() && !fp.read_from_stdin)
             {
                 fp.input_filename = arguments[i];
             }
         }
     }
 
-    if (fp.input_filename.empty())
+    if (fp.input_filename.empty() && !fp.read_from_stdin)
     {
         return std::unexpected{FobError::eNoInputFile};
     }
@@ -136,7 +175,7 @@ auto parse_cli(std::span<char*> arguments) -> std::expected<FobParams, FobError>
     return fp;
 }
 
-auto inspect_file(std::string_view file) -> std::expected<std::ifstream, FobError>
+auto inspect_file(std::string_view file) -> std::expected<InputSource, FobError>
 {
     namespace fs = std::filesystem;
 
@@ -167,10 +206,10 @@ auto inspect_file(std::string_view file) -> std::expected<std::ifstream, FobErro
         return std::unexpected{FobError::eFailedToOpen};
     }
 
-    return f;
+    return InputSource{std::move(f)};
 }
 
-auto obfs_xor(std::span<const char> data) -> std::expected<std::string, FobError>
+auto obfs_xor(std::span<const std::byte> data) -> std::expected<std::string, FobError>
 {
     std::string obfs_data;
     obfs_data.reserve(data.size());
@@ -182,24 +221,19 @@ auto obfs_xor(std::span<const char> data) -> std::expected<std::string, FobError
     return obfs_data;
 }
 
-auto obfs_rot13(std::span<const char> data) -> std::expected<std::string, FobError>
+auto obfs_rot13(std::span<const std::byte> data) -> std::expected<std::string, FobError>
 {
     std::string obfs_data;
     obfs_data.reserve(data.size());
     unsigned char c;
     for (size_t i {}; i < data.size(); i++)
     {
-        c = static_cast<unsigned char>(data[i]);
-        if (!std::isalpha(c))
-        {
-            obfs_data += c;
-            continue;
-        }
+        c = std::to_integer<unsigned char>(data[i]);
         if ((c >= 'a' && c <= 'm') || (c >= 'A' && c <= 'M'))
         {
             c = c + 13;
         }
-        if ((c >= 'n' && c <= 'z') || (c >= 'N' && c <= 'Z'))
+        else if ((c >= 'n' && c <= 'z') || (c >= 'N' && c <= 'Z'))
         {
             c = c - 13;
         }
@@ -208,40 +242,45 @@ auto obfs_rot13(std::span<const char> data) -> std::expected<std::string, FobErr
     return obfs_data;
 }
 
+/* generate a random printable ascii */
 auto get_random_ascii(unsigned char c) -> char
 {
     static std::mt19937 engine {std::random_device{}()};
-    unsigned int min {32}, max {static_cast<unsigned int>(c)};
-    if (max < 32) max = 127;
+    unsigned int min {32u}, max {static_cast<unsigned int>(c)};
+    if (max < 32u) max = 127u;
     std::uniform_int_distribution<unsigned int> generator {min, max};
     unsigned int res {generator(engine)};
     return static_cast<char>(res);
 }
 
-auto obfs_irreversible(std::span<const char> data) -> std::expected<std::string, FobError>
+auto obfs_irreversible(std::span<const std::byte> data) -> std::expected<std::string, FobError>
 {
     std::string obfs_data;
     obfs_data.reserve(data.size());
     for (size_t i {}; i < data.size(); i++)
     {
-        unsigned char c = data[i];
+        unsigned char c = std::to_integer<unsigned char>(data[i]);
         obfs_data += get_random_ascii(c);
     }
     return obfs_data;
 }
 
-using ObfsAlgoFunc = std::expected<std::string, FobError> (*)(std::span<const char> data);
+/* type alias for the obfuscation algorithm function signatures */
+using ObfsAlgoFunc = std::expected<std::string, FobError> (*)(std::span<const std::byte> data);
 
+/* start streaming and obfuscating the data */
 auto init_obfuscation(FobParams&& fob) -> std::expected<void, FobError>
 {
-    auto inspect_file_result {inspect_file(fob.input_filename)};
-    if (!inspect_file_result.has_value())
+    InputSource isource {};
+    if (!fob.read_from_stdin)
     {
-        return std::unexpected{inspect_file_result.error()};
+        auto inspect_file_result {inspect_file(fob.input_filename)};
+        if (!inspect_file_result.has_value())
+        {
+            return std::unexpected{inspect_file_result.error()};
+        }
+        isource = std::move(inspect_file_result.value());
     }
-
-    std::ifstream& f {inspect_file_result.value()};
-    constexpr size_t read_size {5000};
     ObfsAlgoFunc obfs_algo {};
 
     switch (fob.algorithm)
@@ -256,50 +295,55 @@ auto init_obfuscation(FobParams&& fob) -> std::expected<void, FobError>
             obfs_algo = obfs_xor;
     }
 
+    /* open/create the output file and clear its contents before writing */
     std::ofstream output_file {fob.output_filename, std::ios::trunc | std::ios::binary};
-    std::ostream& write_to_output {(fob.write_to_stdout ? std::cout : output_file)};
+    /* if enabled, write to stdout instead */
+    std::ostream& output_dest {(fob.write_to_stdout ? std::cout : output_file)};
+    /* create the stream buffer */
+    constexpr size_t bufsize {5000};
+    std::array<std::byte, bufsize> file_data;
 
-    std::vector<char> file_data (read_size);
+    /* begin streaming */
     while (true)
     {
-        f.read(file_data.data(), static_cast<std::streamsize>(file_data.size()));
-        const auto bytes_read {f.gcount()};
+        /* read bufsize bytes into the buffer */
+        isource.get().read(reinterpret_cast<char*>(file_data.data()), static_cast<std::streamsize>(file_data.size()));
+        /* actual number of bytes read */
+        const auto bytes_read {isource.get().gcount()};
         std::cerr << "bytes read: " << bytes_read << '\n';
 
-        // if eofbit is set, write the remaining data in the buffer before exiting
-        if (f.eof())
+        /* obfuscate the bytes read */
+        auto obfuscation_result = obfs_algo(std::span{file_data.data(), static_cast<size_t>(bytes_read)});
+        if (!obfuscation_result)
         {
-            auto obfuscation_result = obfs_algo(std::span{file_data.data(), static_cast<size_t>(bytes_read)});
-            if (!obfuscation_result)
-            {
-                return std::unexpected{obfuscation_result.error()};
-            }
+            return std::unexpected{obfuscation_result.error()};
+        }
+
+        /* if eofbit is set, write the remaining data in the buffer before exiting */
+        if (isource.get().eof())
+        {
+            /* write the remaining obfuscated bytes */
             const auto& result {obfuscation_result.value()};
-            write_to_output.write(result.data(), static_cast<std::streamsize>(result.size()));
-            if (!write_to_output)
+            output_dest.write(reinterpret_cast<const char*>(result.data()), static_cast<std::streamsize>(result.size()));
+            if (!output_dest)
             {
                 return std::unexpected{FobError::eFailedToWrite};
             }
             break;
         }
 
-        // if failbit or badbit is set, exit
-        if (f.fail() || f.bad())
+        /* if failbit or badbit is set, exit */
+        if (isource.get().fail() || isource.get().bad())
         {
             return std::unexpected{FobError::eFailedToRead};
         }
 
-        // write bytes to output
+        /* write bytes to output */
         if (bytes_read > 0)
         {
-            auto obfuscation_result = obfs_algo(std::span{file_data.data(), static_cast<size_t>(bytes_read)});
-            if (!obfuscation_result)
-            {
-                return std::unexpected{obfuscation_result.error()};
-            }
             const auto& result {obfuscation_result.value()};
-            write_to_output.write(result.data(), static_cast<std::streamsize>(result.size()));
-            if (!write_to_output)
+            output_dest.write(reinterpret_cast<const char*>(result.data()), static_cast<std::streamsize>(result.size()));
+            if (!output_dest)
             {
                 return std::unexpected{FobError::eFailedToWrite};
             }
@@ -318,6 +362,7 @@ auto help() -> void
             "By default, fob writes to stdout, and uses XOR operation to obfuscate the bytes with a secret mask.\n"
             "OPTIONS:\n"
             "\t-o [file]:\n\t\toutput to file [file]\n"
+            "\t-r:\n\t\tread from stdin\n"
             "\t--rot13:\n\t\tuse the rot13 algorithm to obfuscate data\n"
             "\t--irreversible:\n\t\tobfuscate the data in an irreversible manner "
             "(WARNING: as the name suggests, the data is not recoverable)\n"
